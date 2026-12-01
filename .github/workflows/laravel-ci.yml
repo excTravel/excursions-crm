@@ -150,7 +150,7 @@ jobs:
       # --parallel требует brianium/paratest (require-dev).
       # Если сьют короткий, а миграции тяжёлые, выигрыша может не быть: замерьте и при необходимости уберите флаг.
       - name: Execute tests
-        run: php artisan test --parallel --coverage --min=70
+        run: php artisan test --coverage --min=70
 
   # 4. Сборка образа: на PR только проверка, на main ещё и пуш sha-тега.
   #    Идёт параллельно с проверками, поэтому не удлиняет общий прогон.
