@@ -1,100 +1,163 @@
-name: Laravel Tests
+name: Laravel CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
-    paths:
-      - 'app/**'
-      - 'routes/**'
-      - 'config/**'
-      - 'database/**'
-      - 'bootstrap/**'
-      - 'resources/**'
-      - 'tests/**'
-      - 'docs/**'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'Dockerfile'
-      - 'compose.yaml'
-      - '.env.example'
-      - '.github/workflows/laravel-ci.yml'
+    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 env:
-  DB_CONNECTION: mysql
-  DB_HOST: 127.0.0.1
-  DB_PORT: 3306
-  DB_DATABASE: testing
-  DB_USERNAME: root
-  DB_PASSWORD: password
+  PHP_VERSION: '8.4'
+  NODE_VERSION: '24'
+  # Чтобы понять, что реально нужно: composer check-platform-reqs
+  PHP_EXTENSIONS: bcmath, curl, dom, exif, gd, iconv, intl, libxml, mbstring, pcntl, pdo, pdo_mysql, pdo_sqlite, soap, sqlite3, zip
+  IMAGE: ghcr.io/exctravel/excursions-crm
 
 jobs:
-  tests:
+  # 1. Качество PHP-кода + дублирование (без БД)
+  quality:
+    name: Code Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        env:
+          fail-fast: true
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Cache Composer packages
+        id: composer-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: ${{ runner.os }}-php-${{ env.PHP_VERSION }}-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-${{ env.PHP_VERSION }}-composer-
+
+      - name: Copy .env
+        run: php -r "file_exists('.env') || copy('.env.example', '.env');"
+
+      - name: Install Dependencies
+        if: steps.composer-cache.outputs.cache-hit != 'true'
+        run: composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
+
+      - name: Run Linter (Pint)
+        run: ./vendor/bin/pint --test
+
+      - name: Run Static Analysis (Larastan)
+        run: ./vendor/bin/phpstan analyse --memory-limit=2G --no-progress --error-format=github
+
+      - name: Check Code Complexity (<= 10)
+        run: ./vendor/bin/phpcs --standard=Generic --sniffs=Generic.Metrics.CyclomaticComplexity app/
+
+      - name: Check Code Duplication
+        run: npx --yes jscpd@4 app/ --format php --threshold 5 --reporters consoleFull
+
+  # 2. Сборка фронта
+  frontend:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install NPM Dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Frontend Assets
+        run: npm run build
+
+  # 3. Тесты на реальной MySQL (tmpfs) + покрытие через PCOV
+  tests:
+    name: Tests & Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: testing
+      DB_USERNAME: root
+      DB_PASSWORD: password
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4 # поставьте ту же версию, что в проде
         env:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: testing
         ports:
           - 3306:3306
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd="mysqladmin ping"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=3
+          --health-interval=2s
+          --health-timeout=2s
+          --health-retries=15
     steps:
-    - uses: actions/checkout@v4
-    - name: Setup PHP
-      uses: shivammathur/setup-php@v2
-      with:
-        php-version: '8.4'
-        extensions: dom, curl, libxml, mbstring, zip, pcntl, pdo, sqlite, pdo_sqlite, bcmath, soap, intl, gd, exif, iconv, pdo_mysql
-        tools: composer:v2
-    - name: Cache Composer packages
-      id: composer-cache
-      uses: actions/cache@v3
-      with:
-        path: vendor
-        key: ${{ runner.os }}-php-${{ hashFiles('**/composer.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-php-
-    - name: Copy .env
-      run: php -r "file_exists('.env') || copy('.env.example', '.env');"
-    - name: Install Dependencies
-      run: composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
-    - name: Generate key
-      run: php artisan key:generate
-    - name: Directory Permissions
-      run: chmod -R 777 storage bootstrap/cache
-    - name: Run Linter (Pint)
-      run: ./vendor/bin/pint --test
-    - name: Run Static Analysis (Larastan)
-      run: ./vendor/bin/phpstan analyse --memory-limit=2G --error-format=github
-    - name: Check Code Complexity (PHP_CodeSniffer)
-      run: ./vendor/bin/phpcs --standard=Generic --sniffs=Generic.Metrics.CyclomaticComplexity --severity=1 app/
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20'
-        cache: 'npm'
-    - name: Install NPM Dependencies
-      run: npm ci
-    - name: Build Frontend Assets
-      run: npm run build
-    - name: Execute tests
-      run: php artisan test --coverage --min=70
+      - uses: actions/checkout@v4
 
+      - name: Setup PHP (with PCOV)
+        uses: shivammathur/setup-php@v2
+        env:
+          fail-fast: true
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: pcov
+          ini-values: pcov.directory=app
+          tools: composer:v2
+
+      - name: Cache Composer packages
+        id: composer-cache
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: ${{ runner.os }}-php-${{ env.PHP_VERSION }}-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-${{ env.PHP_VERSION }}-composer-
+
+      - name: Copy .env
+        run: php -r "file_exists('.env') || copy('.env.example', '.env');"
+
+      - name: Install Dependencies
+        if: steps.composer-cache.outputs.cache-hit != 'true'
+        run: composer install -q --no-ansi --no-interaction --no-scripts --no-progress --prefer-dist
+
+      - name: Generate key
+        run: php artisan key:generate
+
+      # --parallel требует brianium/paratest (require-dev).
+      # Если сьют короткий, а миграции тяжёлые, выигрыша может не быть: замерьте и при необходимости уберите флаг.
+      - name: Execute tests
+        run: php artisan test --parallel --coverage --min=70
+
+  # 4. Сборка образа: на PR только проверка, на main ещё и пуш sha-тега.
+  #    Идёт параллельно с проверками, поэтому не удлиняет общий прогон.
   docker:
+    name: Docker Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -104,32 +167,48 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Cache Docker layers
-        uses: actions/cache@v3
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-
-
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Docker Image
-        uses: docker/build-push-action@v5
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: type=sha,format=long
+
+      - name: Build (and push sha tag on main)
+        uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ghcr.io/exctravel/excursions-crm:lab3-${{ github.sha }}
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
 
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+  # 5. Релиз: только после зелёных проверок перетегируем готовый sha-образ в latest (секунды, без пересборки)
+  release:
+    name: Release Docker Image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [quality, frontend, tests, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote sha tag to latest
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-${GITHUB_SHA}"

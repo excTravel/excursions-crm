@@ -1,0 +1,28 @@
+# VCS и IDE: .git меняется с каждым коммитом и сбрасывает кэш COPY-слоёв
+.git
+.github
+.idea
+.vscode
+
+# Зависимости и артефакты ставятся/собираются внутри образа
+node_modules
+vendor
+public/build
+public/hot
+
+# Секреты и локальное окружение
+.env
+.env.*
+!.env.example
+
+# Мусор рантайма
+storage/logs/*.log
+storage/framework/views/*.php
+
+# Не нужно в продакшн-образе
+tests
+docs
+*.md
+Dockerfile
+.dockerignore
+docker-compose*.yml

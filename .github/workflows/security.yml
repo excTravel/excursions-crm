@@ -1,0 +1,38 @@
+name: Dependency Audit
+
+# Аудиты зависят от внешних баз уязвимостей, поэтому они не блокируют каждый коммит в main.
+# Запускаются по расписанию, вручную и на PR, где менялись lock-файлы.
+on:
+  schedule:
+    - cron: '0 6 * * 1-5' # будни, 06:00 UTC
+  pull_request:
+    paths:
+      - composer.lock
+      - package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  composer:
+    name: Composer Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # Установка зависимостей не нужна: аудит читает composer.lock
+      - name: Security Audit (Composer)
+        run: composer audit --locked
+
+  npm:
+    name: NPM Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # Установка зависимостей не нужна: аудит читает package-lock.json
+      - name: Security Audit (NPM)
+        run: npm audit --omit=dev --audit-level=high

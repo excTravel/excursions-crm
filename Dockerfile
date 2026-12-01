@@ -1,42 +1,46 @@
+# syntax=docker/dockerfile:1
 
-FROM composer:2.6 AS vendor
+# ---------- base: PHP + расширения ----------
+# pdo, pdo_sqlite и mbstring уже собраны в официальный образ
+# (проверка: docker run --rm php:8.4-fpm-alpine php -m), поэтому их не пересобираем.
+# Dev-пакеты нужны только на время сборки и в финальный образ не попадают.
+FROM php:8.4-fpm-alpine AS base
+
+RUN apk add --no-cache libpng \
+    && apk add --no-cache --virtual .build-deps libpng-dev \
+    && docker-php-ext-install -j"$(nproc)" pdo_mysql exif pcntl bcmath gd \
+    && apk del .build-deps
+
+# ---------- vendor: composer-зависимости ----------
+FROM base AS vendor
+ENV COMPOSER_ALLOW_SUPERUSER=1
+RUN apk add --no-cache unzip
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY composer.json composer.lock ./
-RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist
+RUN composer install --no-dev --no-scripts --no-autoloader --no-progress --prefer-dist
 COPY . .
 RUN composer dump-autoload --optimize
 
-
-FROM node:20-alpine AS frontend
+FROM node:24-alpine AS frontend
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
-COPY . .
+RUN npm ci --no-audit --no-fund
+
+
+COPY app ./app
+COPY vite.config.* postcss.config.* tailwind.config.* tsconfig*.json jsconfig*.json ./
+COPY resources ./resources
+COPY public ./public
 RUN npm run build
 
-
-FROM php:8.2-fpm-alpine
-
-
-RUN apk add --no-cache \
-    libpng-dev \
-    oniguruma-dev \
-    libxml2-dev \
-    zip \
-    unzip \
-    sqlite-dev \
-    && docker-php-ext-install pdo pdo_mysql pdo_sqlite mbstring exif pcntl bcmath gd
-
-
-COPY --from=composer:2.6 /usr/bin/composer /usr/bin/composer
-
+# ---------- final ----------
+FROM base
 WORKDIR /var/www/html
 
-
+COPY . .
 COPY --from=vendor /app/vendor ./vendor
 COPY --from=frontend /app/public/build ./public/build
-COPY . .
-
 
 RUN chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache
 
