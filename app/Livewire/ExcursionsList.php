@@ -56,7 +56,8 @@ class ExcursionsList extends Component
                 'location',
                 'photos',
             ]);
-
+            // trigger CDgi23   
+            // trigger CD
         // Показываем клиентам только одобренные экскурсии
         $excursionsQuery->where('status', 'approved');
         $excursionsQuery->whereHas('location', fn ($locations) => $locations->where('country', 'Россия'));
